@@ -38,6 +38,7 @@ class Announcement extends WebHookModule
         //Variables
         $this->RegisterVariableString('TTSText', 'Text', '', 0);
         $this->EnableAction('TTSText');
+        $this->RegisterTimer('StatusRetry', 0, 'DS_RetryStatus($_IPS[\'TARGET\']);');
     }
 
     public function Destroy()
@@ -51,6 +52,13 @@ class Announcement extends WebHookModule
         //Never delete this line!
         parent::ApplyChanges();
         $this->setInstanceStatus();
+    }
+
+    public function RetryStatus(): void
+    {
+        if ($this->GetStatus() === 206) {
+            $this->setInstanceStatus();
+        }
     }
 
     public function RequestAction($Ident, $Value)
@@ -223,19 +231,39 @@ class Announcement extends WebHookModule
             if ($polly === 0) {
                 return 104;
             }
+            // During startup an instance may exist before its property interface is usable.
+            if (IPS_GetKernelRunlevel() !== KR_READY) {
+                return 206;
+            }
             if (!IPS_InstanceExists($polly)) {
                 return 200;
             }
-            if (IPS_GetInstance($polly)['ModuleInfo']['ModuleID'] != self::GUID_POLLY) {
+            $instance = IPS_GetInstance($polly);
+            if ($instance['ModuleInfo']['ModuleID'] != self::GUID_POLLY) {
                 return 201;
             }
-            if (IPS_GetProperty($this->ReadPropertyInteger('PollyID'), 'OutputFormat') != 'mp3') {
-                return 204;
+            if ($instance['InstanceStatus'] !== 102) {
+                return 206;
             }
-            if ($this->ReadPropertyInteger('OutputType') === self::DS_SONOS) {
-                if (!in_array(IPS_GetProperty($this->ReadPropertyInteger('PollyID'), 'SampleRate'), self::DS_SONOS_SAMPLE_RATE)) {
-                    return 205;
+            try {
+                $format = @IPS_GetProperty($polly, 'OutputFormat');
+                if (!is_string($format) || $format === '') {
+                    return 206;
                 }
+                if ($format !== 'mp3') {
+                    return 204;
+                }
+                if ($this->ReadPropertyInteger('OutputType') === self::DS_SONOS) {
+                    $rate = @IPS_GetProperty($polly, 'SampleRate');
+                    if ($rate === false || $rate === null) {
+                        return 206;
+                    }
+                    if (!in_array($rate, self::DS_SONOS_SAMPLE_RATE)) {
+                        return 205;
+                    }
+                }
+            } catch (Throwable $e) {
+                return 206;
             }
             $output = $this->ReadPropertyInteger('OutputInstance');
             if ($output === 0) {
@@ -261,6 +289,8 @@ class Announcement extends WebHookModule
             return 102;
         };
 
-        $this->SetStatus($getInstanceStatus());
+        $status = $getInstanceStatus();
+        $this->SetStatus($status);
+        $this->SetTimerInterval('StatusRetry', $status === 206 ? (IPS_GetKernelRunlevel() === KR_READY ? 5000 : 1000) : 0);
     }
 }
